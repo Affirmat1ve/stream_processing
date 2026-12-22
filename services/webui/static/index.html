@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Stream Processing Monitor</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="page">
+    <header class="header">
+      <div>
+        <p class="eyebrow">Kafka + Python + Redis</p>
+        <h1>Stream Processing Monitor</h1>
+        <p class="subtitle">Synthetic sensor ingestion, rolling statistics, anomaly detection, and load-based autoscaling.</p>
+      </div>
+      <div class="header-right">
+        <div class="status-pill" id="ws-status">WS: connecting…</div>
+        <div class="muted small" id="last-update">Last update: —</div>
+      </div>
+    </header>
+
+    <section class="cards" id="summary-cards">
+      <div class="card metric-card">
+        <div class="metric-label">Throughput</div>
+        <div class="metric-value" id="m-throughput">—</div>
+        <div class="metric-sub">events/sec (30s avg)</div>
+      </div>
+      <div class="card metric-card">
+        <div class="metric-label">Processed total</div>
+        <div class="metric-value" id="m-processed">—</div>
+        <div class="metric-sub">all processor replicas</div>
+      </div>
+      <div class="card metric-card">
+        <div class="metric-label">Anomalies</div>
+        <div class="metric-value accent-red" id="m-anomalies">—</div>
+        <div class="metric-sub">detected total</div>
+      </div>
+      <div class="card metric-card">
+        <div class="metric-label">Consumer lag</div>
+        <div class="metric-value" id="m-lag">—</div>
+        <div class="metric-sub">topic: sensor.raw</div>
+      </div>
+      <div class="card metric-card">
+        <div class="metric-label">Processor replicas</div>
+        <div class="metric-value accent-blue" id="m-replicas">—</div>
+        <div class="metric-sub" id="m-replicas-sub">autoscaler</div>
+      </div>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Generator control</h2>
+            <p class="muted small">Runtime configuration (applied without restart)</p>
+          </div>
+          <div class="pill" id="generator-status">—</div>
+        </div>
+        <form id="generator-form" class="form-grid">
+          <label>
+            <span>Sensors</span>
+            <input type="number" id="cfg-sensors" min="1" max="500" />
+          </label>
+          <label>
+            <span>Interval (ms)</span>
+            <input type="number" id="cfg-interval" min="10" max="60000" />
+          </label>
+          <label>
+            <span>Anomaly rate (0..1)</span>
+            <input type="number" id="cfg-anomaly" min="0" max="1" step="0.01" />
+          </label>
+          <label>
+            <span>Noise scale</span>
+            <input type="number" id="cfg-noise" min="0" max="20" step="0.1" />
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" id="cfg-enabled" />
+            <span>Enabled</span>
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" id="cfg-drift" />
+            <span>Drift enabled</span>
+          </label>
+          <div class="form-actions">
+            <button type="submit" class="btn primary">Apply config</button>
+            <button type="button" class="btn" id="btn-refresh-config">Refresh</button>
+          </div>
+          <div class="form-note muted small" id="generator-note"></div>
+        </form>
+        <div class="subgrid">
+          <div class="mini-stat"><span class="muted">Sent total</span><strong id="g-sent">—</strong></div>
+          <div class="mini-stat"><span class="muted">Injected anomalies</span><strong id="g-injected">—</strong></div>
+          <div class="mini-stat"><span class="muted">Uptime</span><strong id="g-uptime">—</strong></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Autoscaler</h2>
+            <p class="muted small">Scales the <code>processor</code> service based on Kafka consumer lag</p>
+          </div>
+          <div class="pill" id="autoscaler-decision">—</div>
+        </div>
+        <div class="autoscaler-body">
+          <div class="auto-row"><span class="muted">Reason</span><span id="a-reason" class="auto-reason">—</span></div>
+          <div class="auto-row"><span class="muted">Replicas</span><span id="a-replicas">—</span></div>
+          <div class="auto-row"><span class="muted">Lag (total)</span><span id="a-lag">—</span></div>
+          <div class="auto-row"><span class="muted">Thresholds</span><span id="a-thresholds">—</span></div>
+          <div class="auto-row"><span class="muted">Last action</span><span id="a-last-action">—</span></div>
+          <div class="auto-row"><span class="muted">Last scale</span><span id="a-last-scale">—</span></div>
+        </div>
+        <div class="divider"></div>
+        <div class="card-header compact">
+          <h3>Active processor instances</h3>
+          <span class="muted small" id="instance-count">0</span>
+        </div>
+        <div class="table-wrap small-table">
+          <table>
+            <thead><tr><th>Instance</th><th>Processed</th><th>Last heartbeat</th></tr></thead>
+            <tbody id="instances-body">
+              <tr><td colspan="3" class="muted">No data</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2>Live sensors</h2>
+          <p class="muted small">Latest value per sensor with rolling window statistics (updated in real time)</p>
+        </div>
+        <div class="muted small" id="sensor-count">0 sensors</div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Sensor</th>
+              <th>Type</th>
+              <th>Value</th>
+              <th>Mean</th>
+              <th>Std</th>
+              <th>Min / Max</th>
+              <th>Window</th>
+              <th>Anomaly</th>
+              <th>Processor</th>
+              <th>Updated</th>
+            </tr>
+          </thead>
+          <tbody id="sensors-body">
+            <tr><td colspan="10" class="muted">Waiting for data…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2>Anomaly feed</h2>
+          <p class="muted small">Most recent detected anomalies (z-score / bounds). Red rows are anomalies.</p>
+        </div>
+        <div class="muted small" id="anomaly-count">0 shown</div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Sensor</th>
+              <th>Type</th>
+              <th>Value</th>
+              <th>Kind</th>
+              <th>Score</th>
+              <th>Reason</th>
+              <th>Processor</th>
+            </tr>
+          </thead>
+          <tbody id="anomalies-body">
+            <tr><td colspan="8" class="muted">No anomalies yet</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer class="footer muted small">
+      <span>Topics: <code>sensor.raw</code> → <code>sensor.processed</code></span>
+      <span>Stack: Kafka · Redis · FastAPI · Docker</span>
+    </footer>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
